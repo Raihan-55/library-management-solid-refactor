@@ -1,122 +1,295 @@
-FINE_PER_DAY = 1 # 1 rupee per day fine for late submission from the due date 
-BORROW_PERIOD = 15 # Due date will be 15 DAYS from date of borrow.
+# ============================================================
+# LIBRARY MANAGEMENT SYSTEM (SOLID REFACTOR)
+# Principles: ISP (Interface Segregation) & LSP (Liskov Substitution)
+# ============================================================
 
-import pandas as  p
-fp = p.read_csv('Book_list.csv')
+import pandas as pd
+from datetime import datetime, timedelta
+from abc import ABC, abstractmethod
 
-def getDate(a):
-    import datetime
-    now = datetime.datetime.now() + datetime.timedelta(days=a)
-    return now.strftime('%d') + '-' + now.strftime('%m') + '-' + now.strftime('%Y')
-
-
-def fine(a, b, cost_per_day):
-    from datetime import datetime
-    date_format = '%d-%m-%Y'
-    d1 = datetime.strptime(a, date_format)
-    d2 = datetime.strptime(b, date_format)
-    diff = d2 - d1
-    Fine = diff.days * (cost_per_day)
-    if (Fine<0):
-         return 0 
-    else:
-        return Fine
+FINE_PER_DAY = 1
+BORROW_PERIOD = 15
 
 
-def aval():
-    print('The available books are:')
-    aval = []
-    for i in range(fp.shape[0]):
-        if fp.iloc[i, 2] == 'AVAILABLE':
-            aval.append(fp.iloc[i, 0])
-    print(aval)
+# ===================== UTILITIES ============================
+
+def get_date(days):
+    now = datetime.now() + timedelta(days=days)
+    return now.strftime('%d-%m-%Y')
 
 
-def borrow():
-    borrower_id = input('please input the ID: ') 
-    if borrower_id in list(fp.loc[:, 'BORROWER ID']):
-        l = list(fp.loc[:, 'BORROWER ID'])
-        print('The borrowed books are:')
-        for x in [i for i, x in enumerate(l) if x == borrower_id]:
-            print(list(fp.loc[x]))
+def calculate_fine(due_date, return_date):
 
-    def validd():
-        global code
-        code = (input('ENTER THE BOOK CODE OF THE BOOK TO BE BORROWED: '))
-        if code not in list(fp.loc[:, 'BOOK CODE']):
-            print('Please enter valid book code.')
-            validd()
+    if pd.isna(due_date) or due_date == "":
+        return 0
 
-    validd()
-    f2 = fp.set_index('BOOK CODE')
-    col = f2.index.get_loc(code)
-    if fp.iloc[col, 2] == 'BORROWED':
-        print('This book is already borrowed.')
-    else:
-        fp.iloc[col, 2] = 'BORROWED'
-        fp.iloc[col, 3] = borrower_id
-        fp.iloc[col, 4] = getDate(BORROW_PERIOD)
-        print(list(fp.loc[col]))
+    d1 = datetime.strptime(due_date, "%d-%m-%Y")
+    d2 = datetime.strptime(return_date, "%d-%m-%Y")
+
+    diff = (d2 - d1).days
+
+    if diff < 0:
+        return 0
+
+    return diff * FINE_PER_DAY
+
+
+# ======================= LSP ================================
+
+class LibraryItem(ABC):
+    """Base class for library items"""
+
+    def __init__(self, code, title):
+        self.code = code
+        self.title = title
+
+    @abstractmethod
+    def can_borrow(self):
+        pass
+
+
+class BorrowableBook(LibraryItem):
+    """Books that can be borrowed"""
+
+    def can_borrow(self):
+        return True
+
+
+class ReferenceBook(LibraryItem):
+    """Reference books (not borrowable)"""
+
+    def can_borrow(self):
+        return False
+
+
+# ======================= ISP ================================
+
+# ---------- Repository Interface ----------
+
+class IBookRepository(ABC):
+
+    @abstractmethod
+    def get_all_books(self):
+        pass
+
+    @abstractmethod
+    def get_available_books(self):
+        pass
+
+    @abstractmethod
+    def get_book_by_code(self, code):
+        pass
+
+    @abstractmethod
+    def update_book(self, code, status=None, borrower=None, due_date=None):
+        pass
+
+    @abstractmethod
+    def save(self):
+        pass
+
+
+# ---------- CSV Repository Implementation ----------
+
+class CSVBookRepository(IBookRepository):
+
+    def __init__(self, file):
+        self.file = file
+        self.df = pd.read_csv(file)
+        self.df.columns = self.df.columns.str.strip().str.upper()
+
+    def get_all_books(self):
+        return self.df
+
+    def get_available_books(self):
+        return self.df[self.df["AVAILABILITY"] == "AVAILABLE"]
+
+    def get_book_by_code(self, code):
+
+        book = self.df[self.df["BOOK CODE"] == code]
+
+        if len(book) == 0:
+            return None
+
+        return book
+
+    def update_book(self, code, status=None, borrower=None, due_date=None):
+
+        idx = self.df[self.df["BOOK CODE"] == code].index
+
+        if len(idx) == 0:
+            return
+
+        if status is not None:
+            self.df.loc[idx, "AVAILABILITY"] = status
+
+        if borrower is not None:
+            self.df.loc[idx, "BORROWER ID"] = borrower
+
+        if due_date is not None:
+            self.df.loc[idx, "DUE DATE"] = due_date
+
+    def save(self):
+        self.df.to_csv(self.file, index=False)
+
+
+# =================== BUSINESS LOGIC =========================
+
+class BorrowService:
+
+    def __init__(self, repo: IBookRepository):
+        self.repo = repo
+
+    def create_item(self, code, title, item_type):
+        """Create item object (LSP)"""
+
+        if item_type == "REFERENCE":
+            return ReferenceBook(code, title)
+
+        return BorrowableBook(code, title)
+
+    def borrow_book(self, code, borrower_id):
+
+        book = self.repo.get_book_by_code(code)
+
+        if book is None:
+            print("Invalid book code.")
+            return
+
+        title = book.iloc[0]["TITLE"]
+        status = book.iloc[0]["AVAILABILITY"]
+        item_type = book.iloc[0]["TYPE"]
+
+        item = self.create_item(code, title, item_type)
+
+        if not item.can_borrow():
+            print("Reference books cannot be borrowed.")
+            return
+
+        if status == "BORROWED":
+            print("Book already borrowed.")
+            return
+
+        due_date = get_date(BORROW_PERIOD)
+
+        self.repo.update_book(
+            code,
+            status="BORROWED",
+            borrower=borrower_id,
+            due_date=due_date
+        )
+
         print("Book borrowed successfully.")
+        print("Due Date:", due_date)
+
+    def return_book(self, code, borrower_id):
+
+        book = self.repo.get_book_by_code(code)
+
+        if book is None:
+            print("Invalid book code.")
+            return
+
+        current_borrower = book.iloc[0]["BORROWER ID"]
+
+        if pd.isna(current_borrower):
+            print("This book is not borrowed.")
+            return
+
+        if current_borrower != borrower_id:
+            print("This book was not borrowed by this user.")
+            return
+
+        due_date = book.iloc[0]["DUE DATE"]
+
+        fine = calculate_fine(due_date, get_date(0))
+
+        self.repo.update_book(
+            code,
+            status="AVAILABLE",
+            borrower="",
+            due_date=""
+        )
+
+        print("Book returned successfully.")
+        print("Late Fine:", fine, "Rupees")
 
 
-def give_back():
-    import datetime
-    borrower_id = input('please input the ID ')
-    if borrower_id not in list(fp.loc[:, 'BORROWER ID']):
-        print('No books have been borrowed!')
-    elif borrower_id in list(fp.loc[:, 'BORROWER ID']):
-        l = list(fp.loc[:, 'BORROWER ID'])
-        print('The borrowed books are:')
-        for x in [i for i, x in enumerate(l) if x == borrower_id]:
-            print(list(fp.loc[x]))
+# ===================== USER INTERFACE =======================
 
-        def valid():
-            code = input('Enter the book code of the book to be returned: ')
-            if code in list(fp['BOOK CODE'].where(fp['BORROWER ID'] == borrower_id)):
-                f2 = fp.set_index('BOOK CODE')
-                col = f2.index.get_loc(code)
-                fp.iloc[col, 2] = 'AVAILABLE'
-                print('\nBook returned successfully.')
-                print('LATE SUBMISSION FINE : ',fine(fp.iloc[col, 4], getDate(0), FINE_PER_DAY),'Rupees')
-                fp.iloc[col, 3] = ''
-                fp.iloc[col, 4] = ''
+class LibraryUI:
 
-            else:
-                print('Please enter valid book code.')
-                valid()
+    def __init__(self, service: BorrowService):
+        self.service = service
 
-        valid()
+    def display_books(self):
+        print(self.service.repo.get_all_books())
+
+    def display_available(self):
+        print("Available Books:")
+        print(self.service.repo.get_available_books())
+
+    def borrow(self):
+
+        borrower_id = input("Enter borrower ID: ")
+        code = input("Enter book code: ")
+
+        self.service.borrow_book(code, borrower_id)
+
+    def return_book(self):
+
+        borrower_id = input("Enter borrower ID: ")
+        code = input("Enter book code: ")
+
+        self.service.return_book(code, borrower_id)
 
 
-# start
-while (True):
-    print('')
-    print("********************************************************************")
-    print('                      LIBRARY MANAGEMENT SYSTEM                     ')
-    print("Date: ",getDate(0))
-    print("********************************************************************")
-    print('')
-    print("Enter 1. To Display all the books")
-    print('Enter 2. To Display the available books.')
-    print("Enter 3. To Borrow a book")
-    print("Enter 4. To return a book")
-    print("Enter 5. To Quit")
-    opt = int(input())
-    if opt == 1:
-        print(fp)
-    elif opt == 2:
-        aval()
-    elif opt == 3:
-        borrow()
-    elif opt == 4:
-        give_back()
-    elif opt == 5:
-        fp.to_csv('Book_list.csv', index=False)
-        exit()
-    else:
-        print('please enter valid input')
-    fp.to_csv('Book_list.csv', index=False)
-    print("")
-    input("press ENTER..")
+# ======================== MAIN ===============================
 
+repo = CSVBookRepository("Book_list.csv")
+service = BorrowService(repo)
+ui = LibraryUI(service)
+
+while True:
+
+    try:
+        print("")
+        print("***************************************************")
+        print("            LIBRARY MANAGEMENT SYSTEM              ")
+        print("Date:", get_date(0))
+        print("***************************************************")
+
+        print("1. Display all books")
+        print("2. Display available books")
+        print("3. Borrow a book")
+        print("4. Return a book")
+        print("5. Quit")
+
+        choice = input("Enter option: ")
+
+        if choice == "1":
+            ui.display_books()
+
+        elif choice == "2":
+            ui.display_available()
+
+        elif choice == "3":
+            ui.borrow()
+
+        elif choice == "4":
+            ui.return_book()
+
+        elif choice == "5":
+            repo.save()
+            print("Data saved.")
+            break
+
+        else:
+            print("Invalid option")
+
+        input("Press ENTER to continue...")
+
+    except KeyboardInterrupt:
+        print("\nProgram stopped by user.")
+        repo.save()
+        break
